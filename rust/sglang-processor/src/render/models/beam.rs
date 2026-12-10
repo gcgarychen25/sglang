@@ -30,7 +30,14 @@ pub(crate) fn render(
 ) -> Result<(String, String), RenderError> {
     let (messages, continuing) = extract_messages(&mut request, add_generation_prompt)?;
     let mut args = build_template_args(&request, defaults)?;
-    let tools = template_tools(&request)?;
+    let mut tools = template_tools(&request)?;
+    if let Some(tools) = tools.as_mut() {
+        for tool in tools.iter_mut() {
+            if let Some(params) = tool.pointer_mut("/function/parameters") {
+                crate::schema_types::prepare_tool_schema(params);
+            }
+        }
+    }
     let mut messages = prepare_messages(messages)?;
     let prefix = if add_generation_prompt.is_some() && !continuing {
         String::new()
@@ -126,7 +133,22 @@ fn split_beam_continuation(messages: &mut Vec<Value>, continuing: bool) -> Strin
 }
 
 fn template_message(mut message: Value) -> Result<Value, RenderError> {
-    if let Some(fields) = message.as_object_mut() {
+    let keep_tools = message["role"].as_str().is_some_and(|role| {
+        role.eq_ignore_ascii_case("root")
+            || role.eq_ignore_ascii_case("system")
+            || role.eq_ignore_ascii_case("developer")
+    });
+    if keep_tools {
+        if let Some(tools) = message.get_mut("tools").and_then(Value::as_array_mut) {
+            for tool in tools.iter_mut() {
+                if let Some(params) = tool.pointer_mut("/function/parameters") {
+                    crate::schema_types::prepare_tool_schema(params);
+                }
+            }
+        } else if let Some(fields) = message.as_object_mut() {
+            fields.remove("tools");
+        }
+    } else if let Some(fields) = message.as_object_mut() {
         fields.remove("tools");
     }
     let Some(parts) = message["content"].as_array() else {
